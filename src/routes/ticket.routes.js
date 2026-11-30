@@ -1,4 +1,4 @@
-import express from "express";
+import express, { json } from "express";
 import pool from "../config/database.js";
 
 const router = express.Router();
@@ -7,7 +7,9 @@ const router = express.Router();
 
 router.get("/", async (req, res) => {
     try {
-        // Pagination parameters
+        // ================================
+        // 1. Pagination
+        // ================================
         const page = Number(req.query.page ?? 1);
         const limit = Number(req.query.limit ?? 10);
 
@@ -35,7 +37,9 @@ router.get("/", async (req, res) => {
             });
         }
 
-        // Filtering parameters
+        // =========================
+        // 2. Filtering
+        // =========================
         const { priority, status } = req.query;
 
         const allowedPriorities = ["low", "medium", "high"];
@@ -77,31 +81,50 @@ router.get("/", async (req, res) => {
 
         const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
-        //============================= TESTING =============================
+        // ========================
+        // 3. Sorting
+        // ========================
+        const sortBy = req.query.sortBy ?? "id";
+        const order = String(req.query.order ?? "asc").toLowerCase();
 
-        /* Query the database for tickets with pagination
-        
-        const result = await pool.query("SELECT * FROM tickets ORDER BY id ASC LIMIT $1 OFFSET $2", [limit, offset]);
-        const countResult = await pool.query("SELECT COUNT(*) FROM tickets");
+        const allowedSortColumns = [
+            "id",
+            "title",
+            "priority",
+            "status",
+            "created_at"
+        ];
 
-        */
+        const allowedSortOrders = ["asc", "desc"];
 
-        /* Single query to get both the tickets and the total count 
-        const [result, countResult] = await Promise.all([
-            pool.query("SELECT * FROM tickets ORDER BY id ASC LIMIT $1 OFFSET $2", [limit, offset]),
-            pool.query("SELECT COUNT(*) FROM tickets")
-        ]);
+        // Validate sortBy
+        if (typeof sortBy !== "string" || !allowedSortColumns.includes(sortBy)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid sorting column"
+            });
+        }
 
-        // ============================= END OF TESTING =============================
+        // Validate order
+        if (!allowedSortOrders.includes(order)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid sorting order"
+            })
+        }
 
-        */
-
-        // Build the final query with pagination and filtering
+        // ===============================
+        // 4. Build dynamic query
+        // ===============================
         const dataValues = [...values, limit, offset];
+        // Secondary sorting for consistent pagination
+        const orderClause = sortBy === "id" ? `ORDER BY id ${order.toUpperCase()}` : `ORDER BY ${sortBy} ${order.toUpperCase()}, id ASC`
+
+
         const dataQuery = `
             SELECT * FROM tickets
             ${whereClause}
-            ORDER BY id ASC
+            ${orderClause}
             LIMIT $${values.length + 1}
             OFFSET $${values.length + 2}
         `;
@@ -116,10 +139,15 @@ router.get("/", async (req, res) => {
             pool.query(countQuery, values)
         ]);
 
-        const totalItems = Number(countResult.rows[0].count);;
+        // ==========================
+        // 6. Pagination metadata
+        // ==========================
+        const totalItems = Number(countResult.rows[0].count);
         const totalPages = Math.ceil(totalItems / limit);
         
-        // Return the tickets along with pagination info
+        // ===========================
+        // 7. Response
+        // ===========================
         res.status(200).json({
             success: true,
             message: "Tickets retrieved successfully",
@@ -129,6 +157,14 @@ router.get("/", async (req, res) => {
                 limit,
                 totalItems,
                 totalPages
+            },
+            sorting: {
+                sortBy,
+                order
+            },
+            filters: {
+                status: status ?? null,
+                priority: priority ?? null
             }
         });
     } catch (error) {
