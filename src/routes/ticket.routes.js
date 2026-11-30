@@ -1,4 +1,4 @@
-import express from "express";
+import express, { json } from "express";
 import pool from "../config/database.js";
 
 const router = express.Router();
@@ -7,7 +7,9 @@ const router = express.Router();
 
 router.get("/", async (req, res) => {
     try {
-        // Pagination parameters
+        // ================================
+        // 1. Pagination
+        // ================================
         const page = Number(req.query.page ?? 1);
         const limit = Number(req.query.limit ?? 10);
 
@@ -35,12 +37,135 @@ router.get("/", async (req, res) => {
             });
         }
 
-        // Query the database for tickets with pagination
-        const result = await pool.query("SELECT * FROM tickets ORDER BY id ASC LIMIT $1 OFFSET $2", [limit, offset]);
+        // =========================
+        // 2. Filtering
+        // =========================
+        const { priority, status } = req.query;
+
+        const allowedPriorities = ["low", "medium", "high"];
+        const allowedStatuses = ["open", "in_progress", "resolved"];
+
+        // Validate priority filter
+        if (priority !== undefined) {
+            if (typeof priority !== "string" || !allowedPriorities.includes(priority)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid priority filter. Allowed values are: low, medium, high"
+                });
+            }
+        }
+
+        // Validate status filter
+        if (status !== undefined) {
+            if (typeof status !== "string" || !allowedStatuses.includes(status)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid status filter. Allowed values are: open, in_progress, resolved"
+                });
+            }
+        }
+
+        // Build dynamic query based on filters
+        const conditions = [];
+        const values = [];
+
+        if (status !== undefined) {
+            values.push(status);
+            conditions.push(`status = $${values.length}`);
+        }
+
+        if (priority !== undefined) {
+            values.push(priority);
+            conditions.push(`priority = $${values.length}`);
+        }
+
+        const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+        // ========================
+        // 3. Sorting
+        // ========================
+        const sortBy = req.query.sortBy ?? "id";
+        const order = String(req.query.order ?? "asc").toLowerCase();
+
+        const allowedSortColumns = [
+            "id",
+            "title",
+            "priority",
+            "status",
+            "created_at"
+        ];
+
+        const allowedSortOrders = ["asc", "desc"];
+
+        // Validate sortBy
+        if (typeof sortBy !== "string" || !allowedSortColumns.includes(sortBy)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid sorting column"
+            });
+        }
+
+        // Validate order
+        if (!allowedSortOrders.includes(order)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid sorting order"
+            })
+        }
+
+        // ===============================
+        // 4. Build dynamic query
+        // ===============================
+        const dataValues = [...values, limit, offset];
+        // Secondary sorting for consistent pagination
+        const orderClause = sortBy === "id" ? `ORDER BY id ${order.toUpperCase()}` : `ORDER BY ${sortBy} ${order.toUpperCase()}, id ASC`
+
+
+        const dataQuery = `
+            SELECT * FROM tickets
+            ${whereClause}
+            ${orderClause}
+            LIMIT $${values.length + 1}
+            OFFSET $${values.length + 2}
+        `;
+
+        const countQuery = `
+            SELECT COUNT(*) FROM tickets
+            ${whereClause}
+        `;
+
+        const [result, countResult] = await Promise.all([
+            pool.query(dataQuery, dataValues),
+            pool.query(countQuery, values)
+        ]);
+
+        // ==========================
+        // 6. Pagination metadata
+        // ==========================
+        const totalItems = Number(countResult.rows[0].count);
+        const totalPages = Math.ceil(totalItems / limit);
+        
+        // ===========================
+        // 7. Response
+        // ===========================
         res.status(200).json({
             success: true,
             message: "Tickets retrieved successfully",
-            data: result.rows
+            data: result.rows,
+            pagination: {
+                currentPage: page,
+                limit,
+                totalItems,
+                totalPages
+            },
+            sorting: {
+                sortBy,
+                order
+            },
+            filters: {
+                status: status ?? null,
+                priority: priority ?? null
+            }
         });
     } catch (error) {
         console.error("Error retrieving tickets:", error.message);
